@@ -48,7 +48,7 @@
   },
   "plugins": {
     "updater": {
-      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDkzOUJDMDNGNTk4RTY4QUYKUldTdmFJNVpQOENia3pXb0FNbUo1WVhUVVg0OVB1Nk1Db2lTT1U1c25NandJbnhMQTFPKzYweisK",
+      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDdCRkYyNkFGQzVBOTEyQTQKUldTa0VxbkZyeWIvZS9wRjNFWHB4SEJNUFUrN2RwdDRzd3FvekRpSHFVMFhvU01mNUEvMTM1UGUK",
       "endpoints": [
         "https://github.com/Mr-BeanSir/GodGesture/releases/latest/download/latest.json"
       ]
