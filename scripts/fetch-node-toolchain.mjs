@@ -91,19 +91,25 @@ async function extractArchive(archive, type, destination) {
 }
 
 async function findFile(root, relativePath) {
-  const direct = join(root, relativePath);
-  try {
-    await readFile(direct);
-    return direct;
-  } catch {}
-  const [first] = await readdir(root, { withFileTypes: true });
-  if (first?.isDirectory()) {
-    const nested = join(root, first.name, relativePath);
+  const segments = relativePath.split(/[\\/]/).filter(Boolean);
+
+  async function search(directory) {
+    const direct = join(directory, ...segments);
     try {
-      await readFile(nested);
-      return nested;
+      await access(direct);
+      return direct;
     } catch {}
+
+    for (const entry of await readdir(directory, { withFileTypes: true })) {
+      if (!entry.isDirectory()) continue;
+      const nested = await search(join(directory, entry.name));
+      if (nested) return nested;
+    }
+    return undefined;
   }
+
+  const match = await search(root);
+  if (match) return match;
   throw new Error(`Archive did not contain '${relativePath}'`);
 }
 
@@ -205,5 +211,6 @@ export {
   copyBundledNpm,
   ensurePnpmArchive,
   extractArchive,
+  findFile,
   targetNames,
 };
