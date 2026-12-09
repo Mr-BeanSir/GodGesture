@@ -73,7 +73,7 @@ endpoint；macOS 在同一次 `osascript` 中设置并读取 `output volume`/`ou
 | M5 后端与账户 | 已完成 | Server 是私有子模块；注册开关覆盖邮箱注册和首次未绑定 OAuth 建号；OAuth/SMTP 凭证由部署环境提供；模板服务使用 PostgreSQL + RustFS |
 | M6 云同步 | 已完成 | 整库 v8、乐观并发、后写胜出、快照和离线优先 |
 | M7 Web Console 与分发 | 已完成 | Server-owned Console、模板审核/举报/配额、系统配置、账户编辑和作者管理已接入 |
-| M8 打磨与发布 | 根仓库 `v0.2.9` release commit/tag 已推送；GitHub Release 尚未生成 | Actions 的 Windows/macOS 主仓库检出已通过，macOS universal 构建和校验通过；Windows ZIP 解压方式修复待 Actions 复验，安装验收和生产部署仍 pending |
+| M8 打磨与发布 | 根仓库 `v0.2.9` 已正式发布 | GitHub Actions run `48288991372` 的 Windows NSIS、macOS universal、updater manifest 与 Release 发布均通过；Release 附带安装包、updater 签名、SHA-256 校验文件和 `latest.json`；真实双平台安装验收与生产部署仍 pending |
 
 ## 部件地图
 
