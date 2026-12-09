@@ -22,7 +22,7 @@ use std::time::{Duration, Instant};
 use tiny_skia::{LineCap, LineJoin, Paint, PathBuilder, PixmapMut, Stroke, Transform};
 use windows::core::{w, BOOL, PCWSTR};
 use windows::Win32::Foundation::{
-    GetLastError, COLORREF, HWND, LPARAM, LRESULT, POINT, RECT, SIZE, WPARAM,
+    GetLastError, COLORREF, HANDLE, HWND, LPARAM, LRESULT, POINT, RECT, SIZE, WPARAM,
 };
 use windows::Win32::Graphics::Gdi::BLENDFUNCTION;
 use windows::Win32::Graphics::Gdi::{
@@ -32,16 +32,21 @@ use windows::Win32::Graphics::Gdi::{
     MONITOR_DEFAULTTONEAREST, PAINTSTRUCT,
 };
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows::Win32::System::Power::{
+    RegisterSuspendResumeNotification, UnregisterSuspendResumeNotification, HPOWERNOTIFY,
+};
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetMessageW, KillTimer,
     PostThreadMessageW, RegisterClassExW, SetTimer, SetWindowPos, ShowWindow, TranslateMessage,
-    UpdateLayeredWindow, UpdateLayeredWindowIndirect, MSG, SWP_NOACTIVATE, SWP_NOZORDER, SW_HIDE,
-    SW_SHOWNOACTIVATE, ULW_ALPHA, UPDATELAYEREDWINDOWINFO, WINDOW_STYLE, WM_APP, WM_PAINT,
-    WM_TIMER, WNDCLASSEXW, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
-    WS_EX_TRANSPARENT, WS_POPUP,
+    UpdateLayeredWindow, UpdateLayeredWindowIndirect, DEVICE_NOTIFY_WINDOW_HANDLE, MSG,
+    PBT_APMRESUMEAUTOMATIC, PBT_APMRESUMECRITICAL, PBT_APMRESUMESUSPEND, SWP_NOACTIVATE,
+    SWP_NOZORDER, SW_HIDE, SW_SHOWNOACTIVATE, ULW_ALPHA, UPDATELAYEREDWINDOWINFO, WINDOW_STYLE,
+    WM_APP, WM_DISPLAYCHANGE, WM_PAINT, WM_POWERBROADCAST, WM_TIMER, WNDCLASSEXW, WS_EX_LAYERED,
+    WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP,
 };
 
 const WM_APP_WAKE: u32 = WM_APP + 1;
+const WM_APP_SURFACE_INVALIDATED: u32 = WM_APP + 2;
 const MAX_COMMANDS_PER_FRAME: usize = 4096;
 const MAX_TRAIL_POINTS_BASE: usize = 512;
 // Extended styles provide all required overlay behavior; WS_POPUP supplies the borderless
@@ -49,6 +54,7 @@ const MAX_TRAIL_POINTS_BASE: usize = 512;
 const OVERLAY_WINDOW_STYLE: WINDOW_STYLE = WS_POPUP;
 const FADE_STEP: u16 = 48;
 const FADE_INTERVAL_MS: u32 = 30;
+static SURFACE_REFRESH_PENDING: AtomicBool = AtomicBool::new(false);
 
 #[derive(Clone, Copy)]
 struct TrailRenderStyle {
@@ -131,6 +137,66 @@ fn create_overlay_tile_window() -> Result<HWND, String> {
     }
 }
 
+fn register_power_notifications(hwnd: HWND) -> Option<HPOWERNOTIFY> {
+    unsafe {
+        match RegisterSuspendResumeNotification(HANDLE(hwnd.0), DEVICE_NOTIFY_WINDOW_HANDLE) {
+            Ok(notification) => {
+                log::debug!(
+                    target: "platform.windows",
+                    "event=overlay_power_notifications_registered hwnd={hwnd:?}"
+                );
+                Some(notification)
+            }
+            Err(error) => {
+                log::warn!(
+                    target: "platform.windows",
+                    "event=overlay_power_notification_registration_failed error={error}"
+                );
+                None
+            }
+        }
+    }
+}
+
+fn destroy_overlay_tile(tile: OverlayTile) {
+    unsafe {
+        if let Some(notification) = tile.power_notification {
+            if let Err(error) = UnregisterSuspendResumeNotification(notification) {
+                log::warn!(
+                    target: "platform.windows",
+                    "event=overlay_power_notification_unregistration_failed error={error}"
+                );
+            }
+        }
+        let _ = DestroyWindow(tile.hwnd);
+    }
+}
+
+fn request_surface_refresh() {
+    if SURFACE_REFRESH_PENDING.swap(true, Ordering::AcqRel) {
+        return;
+    }
+
+    let thread_id = unsafe { windows::Win32::System::Threading::GetCurrentThreadId() };
+    if let Err(error) =
+        unsafe { PostThreadMessageW(thread_id, WM_APP_SURFACE_INVALIDATED, WPARAM(0), LPARAM(0)) }
+    {
+        log::warn!(
+            target: "platform.windows",
+            "event=overlay_surface_refresh_dispatch_failed error={error}"
+        );
+        SURFACE_REFRESH_PENDING.store(false, Ordering::Release);
+    }
+}
+
+fn is_resume_notification(message: u32, wparam: WPARAM) -> bool {
+    message == WM_POWERBROADCAST
+        && matches!(
+            wparam.0 as u32,
+            PBT_APMRESUMEAUTOMATIC | PBT_APMRESUMECRITICAL | PBT_APMRESUMESUSPEND
+        )
+}
+
 struct OverlayState {
     tiles: Vec<OverlayTile>,
     mem_dc: HDC,
@@ -148,6 +214,7 @@ struct OverlayState {
     needs_full_redraw: bool,
     needs_full_present: bool,
     dirty_updates_supported: bool,
+    surface_invalidated: bool,
     boundary_guide: Option<BoundaryGuideFrame>,
     boundary_guide_dirty: Option<PixelRect>,
     colors: TrailColors,
@@ -186,6 +253,7 @@ struct BitmapAlphaSummary {
 struct OverlayTile {
     hwnd: HWND,
     source: PixelRect,
+    power_notification: Option<HPOWERNOTIFY>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -450,6 +518,16 @@ struct SurfaceChange {
     dpi_changed: bool,
 }
 
+impl SurfaceChange {
+    fn with_invalidated_surface(mut self, invalidated: bool) -> Self {
+        if invalidated {
+            self.rebuild = true;
+            self.reposition = true;
+        }
+        self
+    }
+}
+
 fn classify_surface_change(
     has_surface: bool,
     current_origin: (i32, i32),
@@ -577,6 +655,7 @@ fn overlay_thread_main(
             needs_full_redraw: true,
             needs_full_present: true,
             dirty_updates_supported: true,
+            surface_invalidated: false,
             boundary_guide: None,
             boundary_guide_dirty: None,
             colors: TrailColors {
@@ -634,6 +713,10 @@ fn overlay_thread_main(
                 WM_TIMER if fade_timer_matches(&state, msg.wParam.0) => {
                     fade_step(&mut state);
                 }
+                WM_APP_SURFACE_INVALIDATED => {
+                    SURFACE_REFRESH_PENDING.store(false, Ordering::Release);
+                    refresh_overlay_surface(&mut state);
+                }
                 _ => {
                     let _ = TranslateMessage(&msg);
                     DispatchMessageW(&msg);
@@ -643,7 +726,7 @@ fn overlay_thread_main(
 
         release_surface(&mut state);
         for tile in state.tiles.drain(..) {
-            let _ = DestroyWindow(tile.hwnd);
+            destroy_overlay_tile(tile);
         }
     }
 }
@@ -1077,7 +1160,8 @@ fn ensure_surface_for(state: &mut OverlayState, origin: Point) {
             next_origin,
             (w, h),
             next_dpi_factor,
-        );
+        )
+        .with_invalidated_surface(state.surface_invalidated);
         let tile_layout_changed = state
             .tiles
             .iter()
@@ -1136,11 +1220,12 @@ fn ensure_surface_for(state: &mut OverlayState, origin: Point) {
                 state.tiles.push(OverlayTile {
                     hwnd,
                     source: PixelRect::full(0, 0),
+                    power_notification: register_power_notifications(hwnd),
                 });
             }
             while state.tiles.len() > next_sources.len() {
                 if let Some(tile) = state.tiles.pop() {
-                    let _ = DestroyWindow(tile.hwnd);
+                    destroy_overlay_tile(tile);
                 }
             }
             for (tile, source) in state.tiles.iter_mut().zip(next_sources) {
@@ -1156,7 +1241,44 @@ fn ensure_surface_for(state: &mut OverlayState, origin: Point) {
                 );
             }
         }
+        state.surface_invalidated = false;
     }
+}
+
+fn refresh_overlay_surface(state: &mut OverlayState) {
+    let origin = state
+        .points
+        .last()
+        .copied()
+        .or_else(|| state.boundary_guide.map(boundary_guide_origin))
+        .unwrap_or(Point {
+            x: state.monitor_origin.0,
+            y: state.monitor_origin.1,
+        });
+    state.surface_invalidated = true;
+    ensure_surface_for(state, origin);
+    if state.surface_invalidated {
+        log::warn!(
+            target: "platform.windows",
+            "event=overlay_surface_refresh_failed origin=({}, {})",
+            origin.x,
+            origin.y
+        );
+        return;
+    }
+    state.needs_full_redraw = true;
+    state.needs_full_present = true;
+    if has_visual_content(state) {
+        render(state);
+    }
+    log::info!(
+        target: "platform.windows",
+        "event=overlay_surface_refreshed origin=({}, {}) visible={} has_visual_content={}",
+        origin.x,
+        origin.y,
+        state.visible,
+        has_visual_content(state)
+    );
 }
 
 fn release_surface(state: &mut OverlayState) {
@@ -1943,6 +2065,14 @@ unsafe extern "system" fn wnd_proc(
     lparam: LPARAM,
 ) -> LRESULT {
     match msg {
+        WM_DISPLAYCHANGE => {
+            request_surface_refresh();
+            LRESULT(0)
+        }
+        WM_POWERBROADCAST if is_resume_notification(msg, wparam) => {
+            request_surface_refresh();
+            LRESULT(1)
+        }
         WM_PAINT => {
             // 分层窗口内容经 ULW 提交,这里只需清空验证区
             let mut ps = PAINTSTRUCT::default();
@@ -2020,10 +2150,12 @@ mod tests {
                 OverlayTile {
                     hwnd: HWND::default(),
                     source: PixelRect::full(0, 0),
+                    power_notification: None,
                 },
                 OverlayTile {
                     hwnd: HWND::default(),
                     source: PixelRect::full(0, 0),
+                    power_notification: None,
                 },
             ],
             mem_dc: HDC::default(),
@@ -2041,6 +2173,7 @@ mod tests {
             needs_full_redraw: true,
             needs_full_present: true,
             dirty_updates_supported: true,
+            surface_invalidated: false,
             boundary_guide: None,
             boundary_guide_dirty: None,
             colors: TrailColors {
@@ -2928,6 +3061,36 @@ mod tests {
                 dpi_changed: false,
             }
         );
+    }
+
+    #[test]
+    fn invalidated_surface_rebuilds_after_resume_even_when_geometry_is_unchanged() {
+        assert_eq!(
+            classify_surface_change(true, (0, 0), (1920, 1080), 1.0, (0, 0), (1920, 1080), 1.0,)
+                .with_invalidated_surface(true),
+            SurfaceChange {
+                rebuild: true,
+                reposition: true,
+                dpi_changed: false,
+            }
+        );
+    }
+
+    #[test]
+    fn resume_notifications_include_automatic_critical_and_suspend_resume_events() {
+        assert!(is_resume_notification(
+            WM_POWERBROADCAST,
+            WPARAM(PBT_APMRESUMEAUTOMATIC as usize)
+        ));
+        assert!(is_resume_notification(
+            WM_POWERBROADCAST,
+            WPARAM(PBT_APMRESUMECRITICAL as usize)
+        ));
+        assert!(is_resume_notification(
+            WM_POWERBROADCAST,
+            WPARAM(PBT_APMRESUMESUSPEND as usize)
+        ));
+        assert!(!is_resume_notification(WM_TIMER, WPARAM(0)));
     }
 
     #[test]

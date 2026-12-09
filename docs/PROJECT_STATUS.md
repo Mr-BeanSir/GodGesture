@@ -1,6 +1,6 @@
 # GodGesture 当前项目状态
 
-最后核对：2026-08-27。本文是当前实现的唯一状态入口；术语以
+最后核对：2026-12-09。本文是当前实现的唯一状态入口；术语以
 [`CONTEXT.md`](../CONTEXT.md) 为准，协作规则以 [`AGENTS.md`](../AGENTS.md) 为准，架构理由按
 [`docs/adr/README.md`](adr/README.md) 路由。本文不保存逐日开发流水；历史与发布审计按需读取
 [`docs/CHANGELOG.md`](CHANGELOG.md) 和 [`docs/history/`](history/)。
@@ -101,6 +101,8 @@ endpoint；macOS 在同一次 `osascript` 中设置并读取 `output volume`/`ou
 - 普通 `Trail` 在 `End` 后按 `fade_out` 独立处理命令标签：轨迹立即清除；启用淡出时保留标签并复用原生标签 fade 生命周期，淡出完成后清除并隐藏；关闭淡出或收到 `Cancel` 时立即清除标签并隐藏。
 - Label feedback 保持独立生命周期：`ShowLabelFeedback -> End` 的同批次路径仍会启动一次待定 label fade，后续批次的 `End` 保留已存在的 label fade；`End` 清理轨迹，不移除 label。
 - Windows 轨迹不可见修复已有 focused 测试和 Rust 格式证据；本轮又补充了普通手势越过起始阈值、边角覆盖层 Begin/End/Cancel 以及高耗时输入分发的 debug 事件。维护者已完成原始复现进程上的无重启运行态验收、截图和肉眼确认。
+- 睡眠/休眠恢复通知适配属于 Windows 原生覆盖层能力：恢复或显示器布局变化后会重建失效的 GDI DIB/内存 DC 并完整重绘当前轨迹或引导；macOS 原生验收仍按 M4 清单执行。
+- Desktop 托盘左键抬起、双击、菜单“设置”和重复启动入口统一恢复并聚焦主窗口；若 Tauri `main` WebviewWindow 已销毁，则按 `tauri.conf.json` 配置在独立线程重建。主窗口关闭请求、意外销毁、重建、显示和聚焦均有生命周期诊断日志。当前 Windows 现场只有单实例通信窗口，没有 `main` 窗口；主窗口为何被销毁尚无进程日志，账户登出代码不操作窗口。
 - Desktop 支持 Gesture Template v2 多目标导出、详情、冲突复核和高风险采纳确认；原生使用保存面板，浏览器预览回退到下载。
 
 ### UI、配置与同步
@@ -147,6 +149,7 @@ endpoint；macOS 在同一次 `osascript` 中设置并读取 `output volume`/`ou
 - Windows 安装/卸载后遗留 Task Scheduler 任务的自动清理未纳入安装器；移动或删除可执行文件会使旧任务失效。
 - GitHub/Google OAuth 真实凭证、SMTP、生产 Prisma 迁移、RustFS、生产部署和本地日志真实目录行为需部署环境或设备验证；本地契约测试不等于 live 通过。
 - Windows 轨迹不可见问题已完成无重启复现、截图和用户肉眼验收；当前开发实例可能锁定 `target/debug/godgesture.exe`，构建时可使用独立 `CARGO_TARGET_DIR`，不要强杀实例。
+- 睡眠/休眠恢复后的 Windows 覆盖层修复已通过 Rust 定向测试、Clippy 与格式检查；当前正在运行的安装版进程日志级别为 `off`，尚未在该进程中做恢复现场的无重启肉眼验收。
 - Windows 释放触发键后 hover 边/角时轨迹短暂闪现的问题已通过现有进程复现日志确认：`End` 已清空轨迹状态，但隐藏前未清空 layered-window 缓存，后续 `SetBoundaryGuide` 的局部提交会再次暴露旧标签/轨迹像素，并可能因 tile dirty 范围不同表现为标签半边异常。Windows 现在在 `hide` 前将 DIB 清空并完整提交透明帧；macOS `hide` 同步清空 retained pixmap，新增跨平台隐藏表面回归测试。维护者已完成 Windows layered-window 无重启复现和肉眼验收；macOS 原生运行时验收仍按 M4 清单 pending。
 - Windows 触发角/摩擦边右键重放的真实行为仍需在现有 Windows 进程上复现：`SendInput` 同步阻塞已定位并完成工作线程隔离，`SetCursorPos=false/error=0` 的目标已满足误警告已修正；顶部 `timer_expired` 提前回放的根因已定位并在代码层延期。通知区域新增原生输入优先适配，托盘菜单需在新构建进程中重复点击验收；其它屏幕边缘仍须结合新增的生命周期和 `mouse_input_slow` 日志验收。
 - 音量反馈的当前平台边界是：本机为 Windows，仅完成 Windows 自动化和代码验证；尚未对真实默认音频设备执行音量上调、下调、静音，以及普通手势、修饰手势、触发角、摩擦边四类入口的用户可见覆盖层现场验收。macOS native compile/runtime/parser/device acceptance pending；交叉构建曾因缺少 `cc` 在 `objc2-exception-helper` 阶段失败。该功能不得记为双平台已验收。
