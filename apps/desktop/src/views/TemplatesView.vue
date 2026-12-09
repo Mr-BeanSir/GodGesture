@@ -116,6 +116,7 @@ function errorText(code: string): string {
       :open="templates.selectedEntry !== null"
       :close-label="t('common.close')"
       @close="templates.closeDetails"
+      @adopted="templates.closeDetails"
     />
   </div>
 </template>

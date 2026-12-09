@@ -112,7 +112,10 @@ function resetTemplates(): void {
   templates.adopting = false;
   templates.loadCatalog.mockReset().mockResolvedValue(undefined);
   templates.openDetails.mockReset().mockResolvedValue(undefined);
-  templates.closeDetails.mockReset();
+  templates.closeDetails.mockReset().mockImplementation(() => {
+    templates.selectedEntry = null;
+    templates.selectedPackage = null;
+  });
   templates.setConflictPolicy.mockReset();
   templates.adopt.mockReset().mockResolvedValue(true);
   vi.mocked(useTemplatesStore).mockReturnValue(templates);
@@ -171,7 +174,8 @@ describe("TemplatesView", () => {
     expect(source).toContain("AppSkeleton");
     expect(adoptionSource).toContain("AppDialog");
     expect(adoptionSource).toContain("pushToast");
-    expect(adoptionSource).toContain("useConfirmDialog");
+    expect(adoptionSource).toContain("data-testid=\"templates-adopt-confirm\"");
+    expect(adoptionSource).not.toContain("useConfirmDialog");
     expect(source).not.toMatch(new RegExp(forbiddenContracts.join("|"), "i"));
   });
 
@@ -328,9 +332,10 @@ describe("TemplatesView", () => {
     apply?.click();
     await flushPromises();
 
-    const confirmButton = document.querySelector<HTMLButtonElement>("[data-confirm-action]");
+    const confirmButton = document.querySelector<HTMLButtonElement>("[data-testid='templates-adopt-confirm']");
     expect(confirmButton).not.toBeNull();
     expect(document.body.textContent).toContain("Adopt gesture template");
+    expect(document.querySelectorAll('[role="dialog"]')).toHaveLength(1);
 
     confirmButton?.click();
     await flushPromises();
@@ -344,12 +349,14 @@ describe("TemplatesView", () => {
     layer?.dispatchEvent(new MouseEvent("mousedown", { bubbles: true }));
     await nextTick();
 
-    expect(document.querySelector("[data-confirm-action]")).not.toBeNull();
+    expect(document.querySelectorAll('[role="dialog"]')).toHaveLength(1);
 
     adoption.resolve(true);
     await flushPromises();
 
-    expect(document.querySelector("[data-confirm-action]")).toBeNull();
+    expect(templates.closeDetails).toHaveBeenCalledOnce();
+    expect(document.querySelector("[data-testid='templates-adopt-confirm']")).toBeNull();
+    expect(document.querySelector('[role="dialog"]')).toBeNull();
     expect(toasts.text()).toContain("Gesture template adopted");
 
     view.unmount();

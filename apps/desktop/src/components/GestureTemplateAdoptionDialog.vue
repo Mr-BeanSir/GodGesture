@@ -11,7 +11,6 @@ import {
   AppSkeleton,
   AppTabs,
   pushToast,
-  useConfirmDialog,
 } from "@godgesture/ui";
 import {
   commandTemplateRisks,
@@ -37,11 +36,16 @@ const emit = defineEmits<{
 
 const { t } = useI18n();
 const templates = useTemplatesStore();
-const { confirm } = useConfirmDialog();
-
 const selectedTargetIndex = ref(0);
 const selectedIntentIndex = ref(0);
 const detailSectionTab = ref<"detail" | "review">("detail");
+const adoptionStep = ref<"review" | "confirm">("review");
+const transitionDirection = ref<"forward" | "backward">("forward");
+const dialogTitle = computed(() =>
+  adoptionStep.value === "confirm"
+    ? t("templates.adoption.confirmTitle")
+    : templates.selectedEntry ? localized(templates.selectedEntry.title) : "",
+);
 const packageTargets = computed(() => templates.selectedPackage?.targets ?? []);
 const packageIntentCount = computed(() =>
   packageTargets.value.reduce((count, target) => count + target.intents.length, 0),
@@ -85,6 +89,7 @@ watch(
   () => templates.selectedEntry,
   () => {
     riskConfirmed.value = false;
+    adoptionStep.value = "review";
     selectedTargetIndex.value = 0;
     selectedIntentIndex.value = 0;
     detailSectionTab.value = "detail";
@@ -151,25 +156,27 @@ function errorText(code: string): string {
   return translated === key ? t("templates.errors.unknown") : translated;
 }
 
-function confirmAdoption(): void {
+function showAdoptionConfirmation(): void {
   const plan = templates.adoptionPlan;
   if (!plan || (hasElevatedRisk.value && !riskConfirmed.value) || templates.adopting) return;
+  templates.adoptionError = null;
+  transitionDirection.value = "forward";
+  adoptionStep.value = "confirm";
+}
 
-  void confirm({
-    title: t("templates.adoption.confirmTitle"),
-    message: t("templates.adoption.confirmBody", { ...plan.stats, plugins: plan.pluginSources.length }),
-    confirmLabel: t("templates.adoption.apply"),
-    cancelLabel: t("common.cancel"),
-    variant: "primary",
-    onConfirm: async () => {
-      const adopted = await templates.adopt();
-      if (adopted) {
-        pushToast({ kind: "success", message: t("templates.adoption.success") });
-        emit("adopted");
-      }
-      return adopted;
-    },
-  });
+function returnToReview(): void {
+  if (templates.adopting) return;
+  templates.adoptionError = null;
+  transitionDirection.value = "backward";
+  adoptionStep.value = "review";
+}
+
+async function adoptTemplate(): Promise<void> {
+  if (!templates.adoptionPlan || templates.adopting || (hasElevatedRisk.value && !riskConfirmed.value)) return;
+  if (await templates.adopt()) {
+    pushToast({ kind: "success", message: t("templates.adoption.success") });
+    emit("adopted");
+  }
 }
 
 </script>
@@ -178,11 +185,14 @@ function confirmAdoption(): void {
   <AppDialog
     class="template-detail"
     :open="props.open"
-    :title="templates.selectedEntry ? localized(templates.selectedEntry.title) : ''"
+    :title="dialogTitle"
     :close-label="props.closeLabel"
     :busy="templates.adopting"
     @close="requestClose"
   >
+    <Transition :name="`template-step-${transitionDirection}`" mode="out-in">
+      <div :key="adoptionStep" class="template-detail__step">
+        <template v-if="adoptionStep === 'review'">
     <AppSkeleton v-if="templates.loadingPackage" :rows="7" />
     <AppAlert v-else-if="templates.packageError" variant="error" :title="t('templates.packageLoadFailed')">
       <p>{{ errorText(templates.packageError) }}</p>
@@ -394,20 +404,54 @@ function confirmAdoption(): void {
         </template>
       </AppTabs>
     </template>
+        </template>
+        <section v-else class="template-detail__confirmation">
+          <p>{{ t("templates.adoption.confirmBody", { ...templates.adoptionPlan?.stats, plugins: templates.adoptionPlan?.pluginSources.length ?? 0 }) }}</p>
+          <dl class="template-detail__confirmation-stats">
+            <div><dt>{{ t("templates.adoption.addedCount") }}</dt><dd>{{ templates.adoptionPlan?.stats.added ?? 0 }}</dd></div>
+            <div><dt>{{ t("templates.adoption.replacedCount") }}</dt><dd>{{ templates.adoptionPlan?.stats.replaced ?? 0 }}</dd></div>
+            <div><dt>{{ t("templates.adoption.skippedCount") }}</dt><dd>{{ templates.adoptionPlan?.stats.skipped ?? 0 }}</dd></div>
+            <div><dt>{{ t("templates.adoption.pluginsCount") }}</dt><dd>{{ templates.adoptionPlan?.pluginSources.length ?? 0 }}</dd></div>
+          </dl>
+          <AppAlert
+            v-if="templates.adoptionError"
+            variant="error"
+            :title="errorText(templates.adoptionError)"
+          />
+        </section>
+      </div>
+    </Transition>
 
     <template #footer>
-      <label v-if="hasElevatedRisk" class="template-detail__risk-confirm">
+      <label v-if="adoptionStep === 'review' && hasElevatedRisk" class="template-detail__risk-confirm">
         <input v-model="riskConfirmed" type="checkbox" />
         <span>{{ t("templates.risk.confirm") }}</span>
       </label>
+      <AppButton
+        v-if="adoptionStep === 'confirm'"
+        data-testid="templates-adopt-back"
+        :disabled="templates.adopting"
+        @click="returnToReview"
+      >{{ t("common.back") }}</AppButton>
       <AppButton :disabled="templates.adopting" @click="requestClose">{{ t("common.cancel") }}</AppButton>
       <AppButton
+        v-if="adoptionStep === 'review'"
         data-testid="templates-adopt"
+        variant="primary"
+        :disabled="!templates.adoptionPlan || (hasElevatedRisk && !riskConfirmed)"
+        @click="showAdoptionConfirmation"
+      >
+        <Download :size="16" aria-hidden="true" />
+        {{ t("templates.adoption.apply") }}
+      </AppButton>
+      <AppButton
+        v-else
+        data-testid="templates-adopt-confirm"
         variant="primary"
         :loading="templates.adopting"
         :loading-label="t('templates.adoption.apply')"
         :disabled="!templates.adoptionPlan || (hasElevatedRisk && !riskConfirmed)"
-        @click="confirmAdoption"
+        @click="adoptTemplate"
       >
         <Download :size="16" aria-hidden="true" />
         {{ t("templates.adoption.apply") }}
@@ -447,6 +491,77 @@ function confirmAdoption(): void {
   min-height: 64px;
   align-items: center;
   padding: 12px 20px 16px;
+}
+
+.template-detail__step {
+  min-height: 100%;
+}
+
+.template-detail__confirmation {
+  display: grid;
+  gap: 20px;
+  padding: 24px 0;
+}
+
+.template-detail__confirmation > p {
+  margin: 0;
+  color: var(--gg-text-muted);
+  line-height: 1.55;
+}
+
+.template-detail__confirmation-stats {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+  margin: 0;
+}
+
+.template-detail__confirmation-stats > div {
+  display: flex;
+  min-height: 48px;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  border: 1px solid var(--gg-border);
+  border-radius: 6px;
+  padding: 8px 12px;
+}
+
+.template-detail__confirmation-stats dt {
+  color: var(--gg-text-muted);
+}
+
+.template-detail__confirmation-stats dd {
+  margin: 0;
+  font-weight: 650;
+}
+
+.template-step-forward-enter-active,
+.template-step-forward-leave-active,
+.template-step-backward-enter-active,
+.template-step-backward-leave-active {
+  transition: opacity 180ms ease, transform 180ms ease;
+}
+
+.template-step-forward-enter-from,
+.template-step-backward-leave-to {
+  opacity: 0;
+  transform: translateX(24px);
+}
+
+.template-step-forward-leave-to,
+.template-step-backward-enter-from {
+  opacity: 0;
+  transform: translateX(-24px);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .template-step-forward-enter-active,
+  .template-step-forward-leave-active,
+  .template-step-backward-enter-active,
+  .template-step-backward-leave-active {
+    transition-duration: 1ms;
+  }
 }
 
 .template-detail__hero {

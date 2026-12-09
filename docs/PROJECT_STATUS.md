@@ -104,6 +104,7 @@ endpoint；macOS 在同一次 `osascript` 中设置并读取 `output volume`/`ou
 - 睡眠/休眠恢复通知适配属于 Windows 原生覆盖层能力：恢复或显示器布局变化后会重建失效的 GDI DIB/内存 DC 并完整重绘当前轨迹或引导；macOS 原生验收仍按 M4 清单执行。
 - Desktop 托盘左键抬起、双击、菜单“设置”和重复启动入口统一恢复并聚焦主窗口；若 Tauri `main` WebviewWindow 已销毁，则按 `tauri.conf.json` 配置在独立线程重建。主窗口关闭请求、意外销毁、重建、显示和聚焦均有生命周期诊断日志。当前 Windows 现场只有单实例通信窗口，没有 `main` 窗口；主窗口为何被销毁尚无进程日志，账户登出代码不操作窗口。
 - Desktop 支持 Gesture Template v2 多目标导出、详情、冲突复核和高风险采纳确认；原生使用保存面板，浏览器预览回退到下载。
+- Desktop 本地和在线 Gesture Template 共用单个详情弹窗：采纳确认在同一弹窗内以可返回的横向过渡页展示，并在该页直接提交配置与显示失败原因；确认期间不再挂载第二个全局确认弹窗，成功后关闭模板详情。动画支持 reduced-motion。
 
 ### UI、配置与同步
 
@@ -157,6 +158,12 @@ endpoint；macOS 在同一次 `osascript` 中设置并读取 `output volume`/`ou
 - 部分应用窗口内的右键“无日志”仍需按链路区分：若连 `platform.windows/event=mouse_button_received` 都没有，问题位于低级钩子或日志采集边界，不是应用意图匹配；若有 `tracker_admission_decision` 但 `allowed=false`，则是应用黑名单/全屏策略。窗口外无轨迹但出现 `mouse_replay_requested` 属于待定点击的原生右键恢复，不代表执行了手势。
 
 ## 最近验证
+
+- 2026-12-09（本地模板采纳确认与保存反馈）：本地模板冲突复核与采纳确认从嵌套确认弹窗改为同一详情弹窗的双步骤，确认页可返回并保留冲突策略；提交在确认页直接执行，写入错误在原页显示并可重试，成功关闭本地/在线模板详情。用户提供的微信模板为两个滚轮手势；本机配置有一个匹配应用和两个对应冲突。测试覆盖冲突跳过和替换、前进/返回、确认失败重试及单弹窗约束。Desktop 全量测试 `54 files / 267 passed / 3 skipped`、typecheck/production build 和 `git diff --check` 通过；build 保留现有 Tauri dynamic-import 与 chunk-size warnings。真实 Windows/macOS 原生文件选择器和视觉验收未由自动化代替。
+
+- 2026-12-09（托盘无法恢复主窗口）：当前 GodGesture 进程仍响应，但 Windows 枚举不到 `main` WebviewWindow；仅存在 Tauri 单实例通信窗口和托盘/覆盖层窗口，因此既有双击回调无法显示主界面。托盘单击、双击、菜单“设置”和重复启动现在共用主窗口恢复入口，缺少 `main` 时从 `tauri.conf.json` 的 `main` 窗口配置重建 WebviewWindow。新增测试覆盖主窗口配置查找；Rust library tests `351 passed / 0 failed / 2 ignored`、Desktop check/build、Clippy、格式检查和 `git diff --check` 通过。Desktop build 有一条 linker stdout 诊断，无编译失败。主窗口此前为何被销毁仍未由日志确认，登出实现只清会话状态。当前安装版进程日志等级为 `off` 且仍在运行，重建路径尚未在安装版进程现场验收。
+
+- 2026-12-09（Windows 睡眠/休眠恢复后的手势轨迹）：覆盖层 tile 注册 suspend/resume 通知，并在系统恢复或显示器布局变化后重建 DIB、内存 DC 和 tile 布局，再完整重绘现存视觉；相同尺寸的画布失效由新回归用例覆盖。Windows overlay 定向测试 `39 passed / 0 failed`、`cargo clippy --lib --no-default-features -- -D warnings`、`cargo fmt --check` 和 `git diff --check` 通过。macOS 原生运行时验收仍按 M4 清单执行。当前安装版进程日志级别为 `off`，未重启或替换该进程，睡眠/休眠现场验收仍 pending。
 
 - 2026-08-25（手势模板导入与手势页入口）：新增 `AppChoiceDialog` 选择卡片原语、Tauri `gesture_template_open` 双平台 contract、shared 模板采纳 store 的本地 package 入口、手势模板导入复核和手势页“导入/导出”“分组/应用”路由；Desktop 定向测试 `54 files / 265 passed / 3 skipped`、Desktop typecheck、UI typecheck、Rust 模板命令编译测试和 `git diff --check` 通过。浏览器 mock 的文件选择返回取消；真实 Windows/macOS 文件选择器和导入现场验收仍 pending。
 - 2026-08-25（手势模板导入复核复用）：提取 `GestureTemplateAdoptionDialog` 作为在线模板页与手势页本地导入的唯一详细复核入口；本地 JSON 解析后复用目标应用/手势预览、Review、风险确认、冲突策略、插件提示和采纳流程，删除导入页重复的简化复核实现。Desktop 全量测试 `54 files / 265 passed / 3 skipped`、typecheck 与 `git diff --check` 通过；真实 Windows/macOS 文件选择器和导入现场验收仍 pending。
