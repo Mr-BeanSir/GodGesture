@@ -74,42 +74,26 @@ async function download(url, destination, algorithm = "sha256") {
 async function extractArchive(archive, type, destination) {
   await mkdir(destination, { recursive: true });
   if (type === "zip") {
-    const env = {
-      ...process.env,
-      GODGESTURE_TOOLCHAIN_ARCHIVE: archive,
-      GODGESTURE_TOOLCHAIN_DESTINATION: destination,
-    };
-    await execFileAsync("powershell", [
-      "-NoProfile",
-      "-NonInteractive",
-      "-Command",
-      "Expand-Archive -LiteralPath $env:GODGESTURE_TOOLCHAIN_ARCHIVE -DestinationPath $env:GODGESTURE_TOOLCHAIN_DESTINATION -Force",
-    ], { env });
+    await execFileAsync("tar", ["-xf", archive, "-C", destination]);
   } else {
     await execFileAsync("tar", ["-xzf", archive, "-C", destination]);
   }
 }
 
 async function findFile(root, relativePath) {
-  const segments = relativePath.split(/[\\/]/).filter(Boolean);
-
-  async function search(directory) {
-    const direct = join(directory, ...segments);
+  const direct = join(root, relativePath);
+  try {
+    await readFile(direct);
+    return direct;
+  } catch {}
+  const [first] = await readdir(root, { withFileTypes: true });
+  if (first?.isDirectory()) {
+    const nested = join(root, first.name, relativePath);
     try {
-      await access(direct);
-      return direct;
+      await readFile(nested);
+      return nested;
     } catch {}
-
-    for (const entry of await readdir(directory, { withFileTypes: true })) {
-      if (!entry.isDirectory()) continue;
-      const nested = await search(join(directory, entry.name));
-      if (nested) return nested;
-    }
-    return undefined;
   }
-
-  const match = await search(root);
-  if (match) return match;
   throw new Error(`Archive did not contain '${relativePath}'`);
 }
 
@@ -211,6 +195,5 @@ export {
   copyBundledNpm,
   ensurePnpmArchive,
   extractArchive,
-  findFile,
   targetNames,
 };

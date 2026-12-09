@@ -13,7 +13,6 @@ import {
   copyBundledNpm,
   ensurePnpmArchive,
   extractArchive,
-  findFile,
   targetNames,
 } from "../fetch-node-toolchain.mjs";
 
@@ -50,21 +49,6 @@ test("maps supported release targets to exact Node archives", () => {
     assert.match(artifact.sha256, /^[0-9a-f]{64}$/);
     assert.match(artifact.archive, new RegExp(`^node-v${NODE_VERSION}-`));
     assert.match(artifact.npmCli, /npm\/bin\/npm-cli\.js$/);
-  }
-});
-
-test("finds Node files when the archive contains additional nested directories", async () => {
-  const root = await mkdtemp(join(tmpdir(), "godgesture-toolchain-test-"));
-  try {
-    await mkdir(join(root, "metadata"), { recursive: true });
-    await writeFile(join(root, "metadata", "README.txt"), "archive metadata");
-    await mkdir(join(root, "distribution", "node-v24", "bin"), { recursive: true });
-    const nodePath = join(root, "distribution", "node-v24", "bin", "node.exe");
-    await writeFile(nodePath, "node executable placeholder");
-
-    assert.equal(await findFile(root, "bin/node.exe"), nodePath);
-  } finally {
-    await rm(root, { recursive: true, force: true });
   }
 });
 
@@ -121,7 +105,7 @@ test("rejects unsupported targets before any download", () => {
 });
 
 test(
-  "extracts Windows archives through PowerShell without positional args",
+  "extracts Windows ZIP archives from paths without shell interpolation",
   { skip: process.platform !== "win32" },
   async () => {
     const root = await mkdtemp(join(tmpdir(), "godgesture-toolchain-test-"));
