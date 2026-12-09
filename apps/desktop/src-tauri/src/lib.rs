@@ -23,7 +23,14 @@ use engine::runtime::{EngineMsg, EngineShared};
 use engine::script_host::{ScriptInvocation, ScriptSlot};
 #[cfg(any(windows, target_os = "macos"))]
 use platform::overlay::{show_label_feedback, OverlaySink};
-use std::{path::Path, sync::Arc, time::Duration};
+use std::{
+    path::Path,
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        Arc,
+    },
+    time::Duration,
+};
 use tauri::{Emitter, Manager};
 use tauri_plugin_dialog::DialogExt;
 
@@ -95,6 +102,9 @@ struct PauseHotkeyRegistration(parking_lot::Mutex<Option<String>>);
 
 #[cfg(any(windows, target_os = "macos"))]
 struct TrayVisibility(parking_lot::Mutex<bool>);
+
+#[cfg(any(windows, target_os = "macos"))]
+static MAIN_WINDOW_RECREATION_PENDING: AtomicBool = AtomicBool::new(false);
 
 #[cfg(any(windows, target_os = "macos"))]
 struct MachineStatus(parking_lot::Mutex<MachineRuntimeStatus>);
@@ -1535,6 +1545,92 @@ async fn gesture_template_open(
 
 /// 托盘:暂停/继续 · 设置 · 退出(对齐 WGestures 托盘菜单)
 #[cfg(any(windows, target_os = "macos"))]
+fn tray_click_opens_main(
+    button: tauri::tray::MouseButton,
+    button_state: tauri::tray::MouseButtonState,
+) -> bool {
+    button == tauri::tray::MouseButton::Left && button_state == tauri::tray::MouseButtonState::Up
+}
+
+#[cfg(any(windows, target_os = "macos"))]
+fn main_window_config(
+    windows: &[tauri::utils::config::WindowConfig],
+) -> Option<tauri::utils::config::WindowConfig> {
+    windows
+        .iter()
+        .find(|window| window.label == "main")
+        .cloned()
+}
+
+#[cfg(any(windows, target_os = "macos"))]
+fn show_main_window(app: &tauri::AppHandle) {
+    if let Some(window) = app.get_webview_window("main") {
+        show_and_focus_main_window(&window);
+        return;
+    }
+
+    log::warn!(target: "platform.tray", "event=main_window_missing recovery=scheduled");
+    if MAIN_WINDOW_RECREATION_PENDING.swap(true, Ordering::AcqRel) {
+        return;
+    }
+
+    let app = app.clone();
+    let spawn_result = std::thread::Builder::new()
+        .name("gg-main-window-recovery".into())
+        .spawn(move || {
+            if let Some(window) = app.get_webview_window("main") {
+                show_and_focus_main_window(&window);
+                MAIN_WINDOW_RECREATION_PENDING.store(false, Ordering::Release);
+                return;
+            }
+
+            let Some(config) = main_window_config(&app.config().app.windows) else {
+                log::error!(target: "platform.tray", "event=main_window_config_missing");
+                MAIN_WINDOW_RECREATION_PENDING.store(false, Ordering::Release);
+                return;
+            };
+
+            let result = tauri::WebviewWindowBuilder::from_config(&app, &config)
+                .and_then(|builder| builder.build());
+            match result {
+                Ok(window) => {
+                    log::info!(target: "platform.tray", "event=main_window_recreated");
+                    #[cfg(windows)]
+                    {
+                        if let Err(error) = window.set_decorations(false) {
+                            log::warn!(target: "platform.tray", "event=main_window_decorations_failed error={error}");
+                        }
+                        if let Err(error) = disable_windows_browser_accelerators(&window) {
+                            log::warn!(target: "platform.tray", "event=main_window_browser_accelerators_failed error={error}");
+                        }
+                    }
+                    show_and_focus_main_window(&window);
+                }
+                Err(error) => {
+                    log::error!(target: "platform.tray", "event=main_window_recreate_failed error={error}");
+                }
+            }
+            MAIN_WINDOW_RECREATION_PENDING.store(false, Ordering::Release);
+        });
+
+    if let Err(error) = spawn_result {
+        MAIN_WINDOW_RECREATION_PENDING.store(false, Ordering::Release);
+        log::error!(target: "platform.tray", "event=main_window_recovery_thread_failed error={error}");
+    }
+}
+
+#[cfg(any(windows, target_os = "macos"))]
+fn show_and_focus_main_window(window: &tauri::WebviewWindow) {
+    if let Err(error) = window.show() {
+        log::warn!(target: "platform.tray", "event=main_window_show_failed error={error}");
+        return;
+    }
+    if let Err(error) = window.set_focus() {
+        log::warn!(target: "platform.tray", "event=main_window_focus_failed error={error}");
+    }
+}
+
+#[cfg(any(windows, target_os = "macos"))]
 fn setup_tray(app: &tauri::App, shared: Arc<EngineShared>, visible: bool) -> tauri::Result<()> {
     use tauri::menu::{MenuBuilder, MenuItemBuilder};
     use tauri::tray::TrayIconBuilder;
@@ -1566,21 +1662,24 @@ fn setup_tray(app: &tauri::App, shared: Arc<EngineShared>, visible: bool) -> tau
                 log::info!("手势{}", if paused { "已暂停" } else { "已继续" });
             }
             "settings" => {
-                if let Some(win) = app.get_webview_window("main") {
-                    let _ = win.show();
-                    let _ = win.set_focus();
-                }
+                show_main_window(app);
             }
             "quit" => app.exit(0),
             _ => {}
         })
         .on_tray_icon_event(|tray, event| {
-            // 双击打开设置
-            if let tauri::tray::TrayIconEvent::DoubleClick { .. } = event {
-                if let Some(win) = tray.app_handle().get_webview_window("main") {
-                    let _ = win.show();
-                    let _ = win.set_focus();
-                }
+            let opens_main = match event {
+                tauri::tray::TrayIconEvent::Click {
+                    button,
+                    button_state,
+                    ..
+                } => tray_click_opens_main(button, button_state),
+                tauri::tray::TrayIconEvent::DoubleClick { .. } => true,
+                _ => false,
+            };
+            if opens_main {
+                log::info!(target: "platform.tray", "event=main_window_requested");
+                show_main_window(tray.app_handle());
             }
         })
         .build(app)?;
@@ -1788,14 +1887,7 @@ pub fn run() {
                 return;
             }
             log::info!("检测到重复启动,正在唤起现有实例");
-            if let Some(win) = app.get_webview_window("main") {
-                if let Err(error) = win.show() {
-                    log::warn!("重复启动时无法显示设置窗口: {error}");
-                }
-                if let Err(error) = win.set_focus() {
-                    log::warn!("重复启动时无法聚焦设置窗口: {error}");
-                }
-            }
+            show_main_window(app);
             if let Err(error) = app.emit("single-instance-attempted", ()) {
                 log::warn!("无法发送重复启动提示事件: {error}");
             }
@@ -2036,6 +2128,7 @@ pub fn run() {
             if window.label() == "main" {
                 match event {
                     tauri::WindowEvent::CloseRequested { api, .. } => {
+                        log::info!(target: "app.lifecycle", "event=main_window_close_requested action=hide");
                         // Frontend cleanup is asynchronous and may be interrupted by a hide.
                         // Always bound recording in Rust before keeping the settings WebView alive.
                         window.state::<Arc<EngineShared>>().cancel_recording();
@@ -2045,6 +2138,7 @@ pub fn run() {
                         }
                     }
                     tauri::WindowEvent::Destroyed => {
+                        log::warn!(target: "app.lifecycle", "event=main_window_destroyed");
                         window.state::<Arc<EngineShared>>().cancel_recording();
                     }
                     _ => {}
@@ -2067,6 +2161,42 @@ mod tests {
     use platform::overlay::{OverlayCommand, OverlaySink};
     #[cfg(any(windows, target_os = "macos"))]
     use std::sync::Mutex;
+
+    #[cfg(any(windows, target_os = "macos"))]
+    #[test]
+    fn tray_main_window_opens_on_left_button_release() {
+        use tauri::tray::{MouseButton, MouseButtonState};
+
+        assert!(tray_click_opens_main(
+            MouseButton::Left,
+            MouseButtonState::Up
+        ));
+        assert!(!tray_click_opens_main(
+            MouseButton::Left,
+            MouseButtonState::Down
+        ));
+        assert!(!tray_click_opens_main(
+            MouseButton::Right,
+            MouseButtonState::Up
+        ));
+    }
+
+    #[cfg(any(windows, target_os = "macos"))]
+    #[test]
+    fn main_window_recovery_selects_the_configured_main_window() {
+        use tauri::utils::config::WindowConfig;
+
+        let mut other = WindowConfig::default();
+        other.label = "secondary".into();
+        let mut main = WindowConfig::default();
+        main.label = "main".into();
+
+        assert_eq!(
+            main_window_config(&[other, main]).map(|window| window.label),
+            Some("main".into())
+        );
+        assert!(main_window_config(&[]).is_none());
+    }
 
     #[cfg(any(windows, target_os = "macos"))]
     #[derive(Default)]
