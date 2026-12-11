@@ -1574,48 +1574,44 @@ fn show_main_window(app: &tauri::AppHandle) {
         return;
     }
 
-    let app = app.clone();
-    let spawn_result = std::thread::Builder::new()
-        .name("gg-main-window-recovery".into())
-        .spawn(move || {
-            if let Some(window) = app.get_webview_window("main") {
-                show_and_focus_main_window(&window);
-                MAIN_WINDOW_RECREATION_PENDING.store(false, Ordering::Release);
-                return;
-            }
-
-            let Some(config) = main_window_config(&app.config().app.windows) else {
-                log::error!(target: "platform.tray", "event=main_window_config_missing");
-                MAIN_WINDOW_RECREATION_PENDING.store(false, Ordering::Release);
-                return;
-            };
-
-            let result = tauri::WebviewWindowBuilder::from_config(&app, &config)
-                .and_then(|builder| builder.build());
-            match result {
-                Ok(window) => {
-                    log::info!(target: "platform.tray", "event=main_window_recreated");
-                    #[cfg(windows)]
-                    {
-                        if let Err(error) = window.set_decorations(false) {
-                            log::warn!(target: "platform.tray", "event=main_window_decorations_failed error={error}");
-                        }
-                        if let Err(error) = disable_windows_browser_accelerators(&window) {
-                            log::warn!(target: "platform.tray", "event=main_window_browser_accelerators_failed error={error}");
-                        }
-                    }
-                    show_and_focus_main_window(&window);
-                }
-                Err(error) => {
-                    log::error!(target: "platform.tray", "event=main_window_recreate_failed error={error}");
-                }
-            }
+    let recovery_app = app.clone();
+    if let Err(error) = app.run_on_main_thread(move || {
+        if let Some(window) = recovery_app.get_webview_window("main") {
+            show_and_focus_main_window(&window);
             MAIN_WINDOW_RECREATION_PENDING.store(false, Ordering::Release);
-        });
+            return;
+        }
 
-    if let Err(error) = spawn_result {
+        let Some(config) = main_window_config(&recovery_app.config().app.windows) else {
+            log::error!(target: "platform.tray", "event=main_window_config_missing");
+            MAIN_WINDOW_RECREATION_PENDING.store(false, Ordering::Release);
+            return;
+        };
+
+        let result = tauri::WebviewWindowBuilder::from_config(&recovery_app, &config)
+            .and_then(|builder| builder.build());
+        match result {
+            Ok(window) => {
+                log::info!(target: "platform.tray", "event=main_window_recreated");
+                #[cfg(windows)]
+                {
+                    if let Err(error) = window.set_decorations(false) {
+                        log::warn!(target: "platform.tray", "event=main_window_decorations_failed error={error}");
+                    }
+                    if let Err(error) = disable_windows_browser_accelerators(&window) {
+                        log::warn!(target: "platform.tray", "event=main_window_browser_accelerators_failed error={error}");
+                    }
+                }
+                show_and_focus_main_window(&window);
+            }
+            Err(error) => {
+                log::error!(target: "platform.tray", "event=main_window_recreate_failed error={error}");
+            }
+        }
         MAIN_WINDOW_RECREATION_PENDING.store(false, Ordering::Release);
-        log::error!(target: "platform.tray", "event=main_window_recovery_thread_failed error={error}");
+    }) {
+        MAIN_WINDOW_RECREATION_PENDING.store(false, Ordering::Release);
+        log::error!(target: "platform.tray", "event=main_window_recovery_dispatch_failed error={error}");
     }
 }
 

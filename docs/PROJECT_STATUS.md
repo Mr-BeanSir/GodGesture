@@ -155,9 +155,11 @@ endpoint；macOS 在同一次 `osascript` 中设置并读取 `output volume`/`ou
 - Windows 触发角/摩擦边右键重放的真实行为仍需在现有 Windows 进程上复现：`SendInput` 同步阻塞已定位并完成工作线程隔离，`SetCursorPos=false/error=0` 的目标已满足误警告已修正；顶部 `timer_expired` 提前回放的根因已定位并在代码层延期。通知区域新增原生输入优先适配，托盘菜单需在新构建进程中重复点击验收；其它屏幕边缘仍须结合新增的生命周期和 `mouse_input_slow` 日志验收。
 - 音量反馈的当前平台边界是：本机为 Windows，仅完成 Windows 自动化和代码验证；尚未对真实默认音频设备执行音量上调、下调、静音，以及普通手势、修饰手势、触发角、摩擦边四类入口的用户可见覆盖层现场验收。macOS native compile/runtime/parser/device acceptance pending；交叉构建曾因缺少 `cc` 在 `objc2-exception-helper` 阶段失败。该功能不得记为双平台已验收。
 - Windows 高完整性目标窗口是已验证的平台限制：普通 GodGesture 进程通常为 `Medium`，Windows Terminal 等管理员窗口为 `High`；低级鼠标钩子可能仍收到触发键按下/抬起并恢复原生点击，但收不到足以形成轨迹的移动链路，因此不会执行指定手势命令。Windows Desktop 现在统一在交互启动和开机自启时通过 UAC 运行在管理员完整性级别；不通过 `uiAccess` 绕过。`tracker_admission_decision` 中 `self_integrity=Medium target_integrity=High elevation_boundary=true` 是旧普通权限进程的诊断证据。该限制只适用于 Windows，macOS 不使用此完整性级别路径。
-- 部分应用窗口内的右键“无日志”仍需按链路区分：若连 `platform.windows/event=mouse_button_received` 都没有，问题位于低级钩子或日志采集边界，不是应用意图匹配；若有 `tracker_admission_decision` 但 `allowed=false`，则是应用黑名单/全屏策略。窗口外无轨迹但出现 `mouse_replay_requested` 属于待定点击的原生右键恢复，不代表执行了手势。
+- 部分应用窗口内的右键“无日志”仍需按链路区分：若连 `platform.windows/event=mouse_button_received` 都没有，问题位于低级钩子或日志采集边界，不是应用意图匹配；若有 `tracker_admission_decision` 但 `allowed=false`，则是应用黑名单/全屏策略。窗口外无轨迹但出现 `mouse_replay_requested` 属于待定点击的原生右键恢复，不代表执行了手势。当前日志级别为 `off`，2026-12-11 现场尚无本次复现记录；需在 Debug 日志下检查输入事件、tracker 准入、`PathStarted` 与覆盖层 `Begin`/渲染状态，根因未确认。
 
 ## 最近验证
+
+- 2026-12-11（托盘主窗口恢复调度）：复核发现主窗口缺失时的恢复路径在普通后台线程直接查找和创建 Tauri WebViewWindow；现改为通过 `AppHandle::run_on_main_thread` 执行窗口查找、重建、显示和聚焦，保留并发请求合并及失败日志。托盘左键测试 `1 passed`、主窗口配置选择测试 `1 passed`、`cargo fmt --check` 与 `git diff --check` 通过。当前已运行安装版进程仍是旧构建，托盘事件和主窗口重建尚待新构建进程现场验收。右键轨迹问题的本次 Debug 复现日志尚未取得，根因未确认。
 
 - 2026-12-09（本地模板采纳确认与保存反馈）：本地模板冲突复核与采纳确认从嵌套确认弹窗改为同一详情弹窗的双步骤，确认页可返回并保留冲突策略；提交在确认页直接执行，写入错误在原页显示并可重试，成功关闭本地/在线模板详情。用户提供的微信模板为两个滚轮手势；本机配置有一个匹配应用和两个对应冲突。测试覆盖冲突跳过和替换、前进/返回、确认失败重试及单弹窗约束。Desktop 全量测试 `54 files / 267 passed / 3 skipped`、typecheck/production build 和 `git diff --check` 通过；build 保留现有 Tauri dynamic-import 与 chunk-size warnings。真实 Windows/macOS 原生文件选择器和视觉验收未由自动化代替。
 
