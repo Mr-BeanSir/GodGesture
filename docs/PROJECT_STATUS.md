@@ -155,9 +155,11 @@ endpoint；macOS 在同一次 `osascript` 中设置并读取 `output volume`/`ou
 - Windows 触发角/摩擦边右键重放的真实行为仍需在现有 Windows 进程上复现：`SendInput` 同步阻塞已定位并完成工作线程隔离，`SetCursorPos=false/error=0` 的目标已满足误警告已修正；顶部 `timer_expired` 提前回放的根因已定位并在代码层延期。通知区域新增原生输入优先适配，托盘菜单需在新构建进程中重复点击验收；其它屏幕边缘仍须结合新增的生命周期和 `mouse_input_slow` 日志验收。
 - 音量反馈的当前平台边界是：本机为 Windows，仅完成 Windows 自动化和代码验证；尚未对真实默认音频设备执行音量上调、下调、静音，以及普通手势、修饰手势、触发角、摩擦边四类入口的用户可见覆盖层现场验收。macOS native compile/runtime/parser/device acceptance pending；交叉构建曾因缺少 `cc` 在 `objc2-exception-helper` 阶段失败。该功能不得记为双平台已验收。
 - Windows 高完整性目标窗口是已验证的平台限制：普通 GodGesture 进程通常为 `Medium`，Windows Terminal 等管理员窗口为 `High`；低级鼠标钩子可能仍收到触发键按下/抬起并恢复原生点击，但收不到足以形成轨迹的移动链路，因此不会执行指定手势命令。Windows Desktop 现在统一在交互启动和开机自启时通过 UAC 运行在管理员完整性级别；不通过 `uiAccess` 绕过。`tracker_admission_decision` 中 `self_integrity=Medium target_integrity=High elevation_boundary=true` 是旧普通权限进程的诊断证据。该限制只适用于 Windows，macOS 不使用此完整性级别路径。
-- 部分应用窗口内的右键“无日志”仍需按链路区分：若连 `platform.windows/event=mouse_button_received` 都没有，问题位于低级钩子或日志采集边界，不是应用意图匹配；若有 `tracker_admission_decision` 但 `allowed=false`，则是应用黑名单/全屏策略。窗口外无轨迹但出现 `mouse_replay_requested` 属于待定点击的原生右键恢复，不代表执行了手势。当前日志级别为 `off`，2026-12-11 现场尚无本次复现记录；需在 Debug 日志下检查输入事件、tracker 准入、`PathStarted` 与覆盖层 `Begin`/渲染状态，根因未确认。
+- 部分应用窗口内的右键“无日志”仍需按链路区分：若连 `platform.windows/event=mouse_button_received` 都没有，问题位于低级钩子或日志采集边界，不是应用意图匹配；若有 `tracker_admission_decision` 但 `allowed=false`，则是应用黑名单/全屏策略。窗口外无轨迹但出现 `mouse_replay_requested` 属于待定点击的原生右键恢复，不代表执行了手势。2026-12-15 重启后的 Debug 复现确认鼠标 hook 安装成功、Explorer 准入 `allowed=true`，右键移动到达覆盖层并显示轨迹；此证据不能确定重启前进程的故障点，旧进程日志等级为 `off` 且进程已退出。
 
 ## 最近验证
+
+- 2026-12-15（托盘与手势重启后恢复，旧进程根因未确认）：复核 GitHub `v0.2.10` Release、成功的 Windows/macOS 发布工作流和计划任务目标 `C:\Program Files\GodGesture\godgesture.exe`。启动同一计划任务后，Debug 日志显示 `WH_MOUSE_LL` 与 Raw Input 初始化成功；右键事件完成 `tracker_admission_decision allowed=true`、`path_threshold_crossed`、overlay Begin/visible 和 End，托盘左键事件完成 `main_window_requested`，用户确认此时托盘与手势均恢复。旧进程 Debug 未开启，且已按同一计划任务重启，无法判断故障发生在旧 hook 生命周期、窗口状态或事件分发；没有因此修改代码。为恢复用户原日志设置，将 `logging.json` 及当前进程日志级别恢复为 `off`，随后按隐藏的 `--autostart` 模式重新启动；该启动模式默认隐藏主窗口，需单击托盘重新显示。Windows 高完整性窗口限制了当前自动化助手对主窗口的 UI 操作。
 
 - 2026-12-11（托盘主窗口恢复调度）：复核发现主窗口缺失时的恢复路径在普通后台线程直接查找和创建 Tauri WebViewWindow；现改为通过 `AppHandle::run_on_main_thread` 执行窗口查找、重建、显示和聚焦，保留并发请求合并及失败日志。托盘左键测试 `1 passed`、主窗口配置选择测试 `1 passed`、`cargo fmt --check` 与 `git diff --check` 通过。当前已运行安装版进程仍是旧构建，托盘事件和主窗口重建尚待新构建进程现场验收。右键轨迹问题的本次 Debug 复现日志尚未取得，根因未确认。
 
