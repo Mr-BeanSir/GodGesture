@@ -73,7 +73,7 @@ endpoint；macOS 在同一次 `osascript` 中设置并读取 `output volume`/`ou
 | M5 后端与账户 | 已完成 | Server 是私有子模块；注册开关覆盖邮箱注册和首次未绑定 OAuth 建号；OAuth/SMTP 凭证由部署环境提供；模板服务使用 PostgreSQL + RustFS |
 | M6 云同步 | 已完成 | 整库 v8、乐观并发、后写胜出、快照和离线优先 |
 | M7 Web Console 与分发 | 已完成 | Server-owned Console、模板审核/举报/配额、系统配置、账户编辑和作者管理已接入 |
-| M8 打磨与发布 | 根仓库 `v0.2.10` 已正式发布 | Windows/macOS 发布工作流和 Release 已通过；真实双平台安装验收与生产部署仍 pending |
+| M8 打磨与发布 | 根仓库 `v0.2.11` 已打 tag，Windows/macOS 发布工作流待完成 | 双平台安装版现场验收与生产部署仍 pending |
 
 ## 部件地图
 
@@ -158,6 +158,8 @@ endpoint；macOS 在同一次 `osascript` 中设置并读取 `output volume`/`ou
 - 部分应用窗口内的右键“无日志”仍需按链路区分：若连 `platform.windows/event=mouse_button_received` 都没有，问题位于低级钩子或日志采集边界，不是应用意图匹配；若有 `tracker_admission_decision` 但 `allowed=false`，则是应用黑名单/全屏策略。窗口外无轨迹但出现 `mouse_replay_requested` 属于待定点击的原生右键恢复，不代表执行了手势。2026-12-15 重启后的 Debug 复现确认鼠标 hook 安装成功、Explorer 准入 `allowed=true`，右键移动到达覆盖层并显示轨迹；此证据不能确定重启前进程的故障点，旧进程日志等级为 `off` 且进程已退出。
 
 ## 最近验证
+
+- 2026-12-17（v0.2.11 发布）：根仓库发布提交与 `v0.2.11` tag 已推送；版本同步覆盖根 package、Desktop package、Tauri 配置、Cargo.toml 和 Cargo.lock。`pnpm validate:release` `43/43` 通过，Windows/macOS GitHub Actions 发布工作流及 Release 仍待完成。托盘恢复修复通过 Rust 全库测试 `353 passed / 0 failed / 2 ignored`、Clippy `-D warnings`、Rust fmt 与 `git diff --check`；Windows 当前安装版的运行时行为仍待新版本安装后现场验收。
 
 - 2026-12-17（托盘恢复再次失败，窗口恢复补丁待现场验收）：当前运行的安装版为 `v0.2.10`。17:53–18:00 的 Debug 日志显示托盘左键 down/up 均 `swallowed=false`，多次记录 `main_window_requested`，未记录显示/聚焦失败或成功，旧进程无法区分窗口对象状态与原生显示结果。工作区现将已有窗口和缺失窗口恢复统一调度到 Tauri 主线程，显示前解除最小化，记录 `Focused` 事件和 show/focus 调用结果；主窗口定向测试 `4 passed`、Clippy `-D warnings`、Rust fmt 和 `git diff --check` 通过。当前安装进程未重启，补丁的 Windows 实机行为仍 pending。
 
