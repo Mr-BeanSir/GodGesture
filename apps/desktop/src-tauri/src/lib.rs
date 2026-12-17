@@ -23,14 +23,7 @@ use engine::runtime::{EngineMsg, EngineShared};
 use engine::script_host::{ScriptInvocation, ScriptSlot};
 #[cfg(any(windows, target_os = "macos"))]
 use platform::overlay::{show_label_feedback, OverlaySink};
-use std::{
-    path::Path,
-    sync::{
-        atomic::{AtomicBool, Ordering},
-        Arc,
-    },
-    time::Duration,
-};
+use std::{path::Path, sync::Arc, time::Duration};
 use tauri::{Emitter, Manager};
 use tauri_plugin_dialog::DialogExt;
 
@@ -102,9 +95,6 @@ struct PauseHotkeyRegistration(parking_lot::Mutex<Option<String>>);
 
 #[cfg(any(windows, target_os = "macos"))]
 struct TrayVisibility(parking_lot::Mutex<bool>);
-
-#[cfg(any(windows, target_os = "macos"))]
-static MAIN_WINDOW_RECREATION_PENDING: AtomicBool = AtomicBool::new(false);
 
 #[cfg(any(windows, target_os = "macos"))]
 struct MachineStatus(parking_lot::Mutex<MachineRuntimeStatus>);
@@ -1563,67 +1553,118 @@ fn main_window_config(
 }
 
 #[cfg(any(windows, target_os = "macos"))]
-fn show_main_window(app: &tauri::AppHandle) {
-    if let Some(window) = app.get_webview_window("main") {
-        show_and_focus_main_window(&window);
-        return;
-    }
+trait MainWindowRestoreHost: Clone + Send + Sync + 'static {
+    type Window: Clone + Send + 'static;
 
-    log::warn!(target: "platform.tray", "event=main_window_missing recovery=scheduled");
-    if MAIN_WINDOW_RECREATION_PENDING.swap(true, Ordering::AcqRel) {
-        return;
-    }
+    fn run_on_main_thread(&self, task: Box<dyn FnOnce() + Send + 'static>) -> Result<(), String>;
+    fn main_window(&self) -> Option<Self::Window>;
+    fn recreate_main_window(&self) -> Result<Self::Window, String>;
+    fn show_and_focus_main_window(&self, window: &Self::Window) -> bool;
+}
 
-    let recovery_app = app.clone();
-    if let Err(error) = app.run_on_main_thread(move || {
-        if let Some(window) = recovery_app.get_webview_window("main") {
-            show_and_focus_main_window(&window);
-            MAIN_WINDOW_RECREATION_PENDING.store(false, Ordering::Release);
-            return;
-        }
-
-        let Some(config) = main_window_config(&recovery_app.config().app.windows) else {
-            log::error!(target: "platform.tray", "event=main_window_config_missing");
-            MAIN_WINDOW_RECREATION_PENDING.store(false, Ordering::Release);
-            return;
-        };
-
-        let result = tauri::WebviewWindowBuilder::from_config(&recovery_app, &config)
-            .and_then(|builder| builder.build());
-        match result {
-            Ok(window) => {
-                log::info!(target: "platform.tray", "event=main_window_recreated");
-                #[cfg(windows)]
-                {
-                    if let Err(error) = window.set_decorations(false) {
-                        log::warn!(target: "platform.tray", "event=main_window_decorations_failed error={error}");
-                    }
-                    if let Err(error) = disable_windows_browser_accelerators(&window) {
-                        log::warn!(target: "platform.tray", "event=main_window_browser_accelerators_failed error={error}");
+#[cfg(any(windows, target_os = "macos"))]
+fn request_main_window_restore<H: MainWindowRestoreHost>(host: H) {
+    let restore_host = host.clone();
+    if let Err(error) = host.run_on_main_thread(Box::new(move || {
+        log::debug!(target: "platform.tray", "event=main_window_restore_started");
+        let window = match restore_host.main_window() {
+            Some(window) => {
+                log::debug!(target: "platform.tray", "event=main_window_found");
+                window
+            }
+            None => {
+                log::warn!(target: "platform.tray", "event=main_window_missing recovery=recreate");
+                match restore_host.recreate_main_window() {
+                    Ok(window) => window,
+                    Err(error) => {
+                        log::error!(target: "platform.tray", "event=main_window_recreate_failed error={error}");
+                        return;
                     }
                 }
-                show_and_focus_main_window(&window);
             }
-            Err(error) => {
-                log::error!(target: "platform.tray", "event=main_window_recreate_failed error={error}");
-            }
+        };
+
+        if restore_host.show_and_focus_main_window(&window) {
+            log::debug!(target: "platform.tray", "event=main_window_restore_completed");
+        } else {
+            log::warn!(target: "platform.tray", "event=main_window_restore_incomplete");
         }
-        MAIN_WINDOW_RECREATION_PENDING.store(false, Ordering::Release);
-    }) {
-        MAIN_WINDOW_RECREATION_PENDING.store(false, Ordering::Release);
+    })) {
         log::error!(target: "platform.tray", "event=main_window_recovery_dispatch_failed error={error}");
     }
 }
 
 #[cfg(any(windows, target_os = "macos"))]
-fn show_and_focus_main_window(window: &tauri::WebviewWindow) {
+#[derive(Clone)]
+struct TauriMainWindowRestoreHost(tauri::AppHandle);
+
+#[cfg(any(windows, target_os = "macos"))]
+impl MainWindowRestoreHost for TauriMainWindowRestoreHost {
+    type Window = tauri::WebviewWindow;
+
+    fn run_on_main_thread(&self, task: Box<dyn FnOnce() + Send + 'static>) -> Result<(), String> {
+        self.0
+            .run_on_main_thread(task)
+            .map_err(|error| error.to_string())
+    }
+
+    fn main_window(&self) -> Option<Self::Window> {
+        self.0.get_webview_window("main")
+    }
+
+    fn recreate_main_window(&self) -> Result<Self::Window, String> {
+        let Some(config) = main_window_config(&self.0.config().app.windows) else {
+            log::error!(target: "platform.tray", "event=main_window_config_missing");
+            return Err("configured main window is missing".into());
+        };
+
+        let window = tauri::WebviewWindowBuilder::from_config(&self.0, &config)
+            .and_then(|builder| builder.build())
+            .map_err(|error| error.to_string())?;
+        log::info!(target: "platform.tray", "event=main_window_recreated");
+
+        #[cfg(windows)]
+        {
+            if let Err(error) = window.set_decorations(false) {
+                log::warn!(target: "platform.tray", "event=main_window_decorations_failed error={error}");
+            }
+            if let Err(error) = disable_windows_browser_accelerators(&window) {
+                log::warn!(target: "platform.tray", "event=main_window_browser_accelerators_failed error={error}");
+            }
+        }
+
+        Ok(window)
+    }
+
+    fn show_and_focus_main_window(&self, window: &Self::Window) -> bool {
+        show_and_focus_main_window(window)
+    }
+}
+
+#[cfg(any(windows, target_os = "macos"))]
+fn show_main_window(app: &tauri::AppHandle) {
+    request_main_window_restore(TauriMainWindowRestoreHost(app.clone()));
+}
+
+#[cfg(any(windows, target_os = "macos"))]
+fn show_and_focus_main_window(window: &tauri::WebviewWindow) -> bool {
+    let mut successful = true;
+    if let Err(error) = window.unminimize() {
+        log::warn!(target: "platform.tray", "event=main_window_unminimize_failed error={error}");
+        successful = false;
+    }
     if let Err(error) = window.show() {
         log::warn!(target: "platform.tray", "event=main_window_show_failed error={error}");
-        return;
+        return false;
     }
+    log::debug!(target: "platform.tray", "event=main_window_show_call_succeeded");
     if let Err(error) = window.set_focus() {
         log::warn!(target: "platform.tray", "event=main_window_focus_failed error={error}");
+        successful = false;
+    } else {
+        log::debug!(target: "platform.tray", "event=main_window_focus_call_succeeded");
     }
+    successful
 }
 
 #[cfg(any(windows, target_os = "macos"))]
@@ -2123,6 +2164,9 @@ pub fn run() {
             #[cfg(any(windows, target_os = "macos"))]
             if window.label() == "main" {
                 match event {
+                    tauri::WindowEvent::Focused(focused) => {
+                        log::debug!(target: "platform.tray", "event=main_window_focus_changed focused={focused}");
+                    }
                     tauri::WindowEvent::CloseRequested { api, .. } => {
                         log::info!(target: "app.lifecycle", "event=main_window_close_requested action=hide");
                         // Frontend cleanup is asynchronous and may be interrupted by a hide.
@@ -2156,7 +2200,10 @@ mod tests {
     #[cfg(any(windows, target_os = "macos"))]
     use platform::overlay::{OverlayCommand, OverlaySink};
     #[cfg(any(windows, target_os = "macos"))]
-    use std::sync::Mutex;
+    use std::sync::{
+        atomic::{AtomicBool, AtomicUsize, Ordering},
+        Arc, Mutex,
+    };
 
     #[cfg(any(windows, target_os = "macos"))]
     #[test]
@@ -2192,6 +2239,129 @@ mod tests {
             Some("main".into())
         );
         assert!(main_window_config(&[]).is_none());
+    }
+
+    #[cfg(any(windows, target_os = "macos"))]
+    #[derive(Clone)]
+    struct FakeRestoreWindow {
+        visible: Arc<AtomicBool>,
+    }
+
+    #[cfg(any(windows, target_os = "macos"))]
+    impl FakeRestoreWindow {
+        fn new() -> Self {
+            Self {
+                visible: Arc::new(AtomicBool::new(false)),
+            }
+        }
+    }
+
+    #[cfg(any(windows, target_os = "macos"))]
+    #[derive(Clone, Default)]
+    struct FakeMainWindowRestoreHost {
+        window: Arc<Mutex<Option<FakeRestoreWindow>>>,
+        dispatch_count: Arc<AtomicUsize>,
+        recreate_count: Arc<AtomicUsize>,
+        on_main_thread: Arc<AtomicBool>,
+        shown_on_main_thread: Arc<AtomicBool>,
+        restore_operation_outside_main_thread: Arc<AtomicBool>,
+    }
+
+    #[cfg(any(windows, target_os = "macos"))]
+    impl FakeMainWindowRestoreHost {
+        fn with_window(window: FakeRestoreWindow) -> Self {
+            Self {
+                window: Arc::new(Mutex::new(Some(window))),
+                ..Self::default()
+            }
+        }
+    }
+
+    #[cfg(any(windows, target_os = "macos"))]
+    impl MainWindowRestoreHost for FakeMainWindowRestoreHost {
+        type Window = FakeRestoreWindow;
+
+        fn run_on_main_thread(
+            &self,
+            task: Box<dyn FnOnce() + Send + 'static>,
+        ) -> Result<(), String> {
+            self.dispatch_count.fetch_add(1, Ordering::SeqCst);
+            self.on_main_thread.store(true, Ordering::SeqCst);
+            task();
+            self.on_main_thread.store(false, Ordering::SeqCst);
+            Ok(())
+        }
+
+        fn main_window(&self) -> Option<Self::Window> {
+            if !self.on_main_thread.load(Ordering::SeqCst) {
+                self.restore_operation_outside_main_thread
+                    .store(true, Ordering::SeqCst);
+            }
+            self.window.lock().unwrap().clone()
+        }
+
+        fn recreate_main_window(&self) -> Result<Self::Window, String> {
+            if !self.on_main_thread.load(Ordering::SeqCst) {
+                self.restore_operation_outside_main_thread
+                    .store(true, Ordering::SeqCst);
+            }
+            self.recreate_count.fetch_add(1, Ordering::SeqCst);
+            let window = FakeRestoreWindow::new();
+            *self.window.lock().unwrap() = Some(window.clone());
+            Ok(window)
+        }
+
+        fn show_and_focus_main_window(&self, window: &Self::Window) -> bool {
+            let on_main_thread = self.on_main_thread.load(Ordering::SeqCst);
+            if !on_main_thread {
+                self.restore_operation_outside_main_thread
+                    .store(true, Ordering::SeqCst);
+            }
+            self.shown_on_main_thread
+                .store(on_main_thread, Ordering::SeqCst);
+            window.visible.store(true, Ordering::SeqCst);
+            true
+        }
+    }
+
+    #[cfg(any(windows, target_os = "macos"))]
+    #[test]
+    fn existing_main_window_restore_uses_main_thread_dispatch() {
+        let window = FakeRestoreWindow::new();
+        let host = FakeMainWindowRestoreHost::with_window(window.clone());
+
+        request_main_window_restore(host.clone());
+
+        assert_eq!(host.dispatch_count.load(Ordering::SeqCst), 1);
+        assert_eq!(host.recreate_count.load(Ordering::SeqCst), 0);
+        assert!(host.shown_on_main_thread.load(Ordering::SeqCst));
+        assert!(!host
+            .restore_operation_outside_main_thread
+            .load(Ordering::SeqCst));
+        assert!(window.visible.load(Ordering::SeqCst));
+    }
+
+    #[cfg(any(windows, target_os = "macos"))]
+    #[test]
+    fn missing_main_window_is_recreated_and_shown_on_main_thread() {
+        let host = FakeMainWindowRestoreHost::default();
+
+        request_main_window_restore(host.clone());
+
+        assert_eq!(host.dispatch_count.load(Ordering::SeqCst), 1);
+        assert_eq!(host.recreate_count.load(Ordering::SeqCst), 1);
+        assert!(host.shown_on_main_thread.load(Ordering::SeqCst));
+        assert!(!host
+            .restore_operation_outside_main_thread
+            .load(Ordering::SeqCst));
+        assert!(host
+            .window
+            .lock()
+            .unwrap()
+            .as_ref()
+            .unwrap()
+            .visible
+            .load(Ordering::SeqCst));
     }
 
     #[cfg(any(windows, target_os = "macos"))]

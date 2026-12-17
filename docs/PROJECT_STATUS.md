@@ -1,6 +1,6 @@
 # GodGesture 当前项目状态
 
-最后核对：2026-12-09。本文是当前实现的唯一状态入口；术语以
+最后核对：2026-12-17。本文是当前实现的唯一状态入口；术语以
 [`CONTEXT.md`](../CONTEXT.md) 为准，协作规则以 [`AGENTS.md`](../AGENTS.md) 为准，架构理由按
 [`docs/adr/README.md`](adr/README.md) 路由。本文不保存逐日开发流水；历史与发布审计按需读取
 [`docs/CHANGELOG.md`](CHANGELOG.md) 和 [`docs/history/`](history/)。
@@ -73,7 +73,7 @@ endpoint；macOS 在同一次 `osascript` 中设置并读取 `output volume`/`ou
 | M5 后端与账户 | 已完成 | Server 是私有子模块；注册开关覆盖邮箱注册和首次未绑定 OAuth 建号；OAuth/SMTP 凭证由部署环境提供；模板服务使用 PostgreSQL + RustFS |
 | M6 云同步 | 已完成 | 整库 v8、乐观并发、后写胜出、快照和离线优先 |
 | M7 Web Console 与分发 | 已完成 | Server-owned Console、模板审核/举报/配额、系统配置、账户编辑和作者管理已接入 |
-| M8 打磨与发布 | 根仓库 `v0.2.9` 已正式发布 | GitHub Actions run `48288991372` 的 Windows NSIS、macOS universal、updater manifest 与 Release 发布均通过；Release 附带安装包、updater 签名、SHA-256 校验文件和 `latest.json`；真实双平台安装验收与生产部署仍 pending |
+| M8 打磨与发布 | 根仓库 `v0.2.10` 已正式发布 | Windows/macOS 发布工作流和 Release 已通过；真实双平台安装验收与生产部署仍 pending |
 
 ## 部件地图
 
@@ -102,7 +102,7 @@ endpoint；macOS 在同一次 `osascript` 中设置并读取 `output volume`/`ou
 - Label feedback 保持独立生命周期：`ShowLabelFeedback -> End` 的同批次路径仍会启动一次待定 label fade，后续批次的 `End` 保留已存在的 label fade；`End` 清理轨迹，不移除 label。
 - Windows 轨迹不可见修复已有 focused 测试和 Rust 格式证据；本轮又补充了普通手势越过起始阈值、边角覆盖层 Begin/End/Cancel 以及高耗时输入分发的 debug 事件。维护者已完成原始复现进程上的无重启运行态验收、截图和肉眼确认。
 - 睡眠/休眠恢复通知适配属于 Windows 原生覆盖层能力：恢复或显示器布局变化后会重建失效的 GDI DIB/内存 DC 并完整重绘当前轨迹或引导；macOS 原生验收仍按 M4 清单执行。
-- Desktop 托盘左键抬起、双击、菜单“设置”和重复启动入口统一恢复并聚焦主窗口；若 Tauri `main` WebviewWindow 已销毁，则按 `tauri.conf.json` 配置在独立线程重建。主窗口关闭请求、意外销毁、重建、显示和聚焦均有生命周期诊断日志。当前 Windows 现场只有单实例通信窗口，没有 `main` 窗口；主窗口为何被销毁尚无进程日志，账户登出代码不操作窗口。
+- Desktop 托盘左键抬起、双击、菜单“设置”和重复启动入口统一把主窗口查找、按 `tauri.conf.json` 重建、解除最小化、显示和聚焦调度到 Tauri 主线程；Debug 日志记录恢复入口、主窗口查找、显示/聚焦调用结果和原生焦点事件。Rust 定向测试覆盖主窗口已存在和缺失两条路径。Windows 安装版 `v0.2.10` 的 2026-12-17 现场复现已确认托盘左键按下/抬起均未被手势钩子吞掉，托盘回调记录 `main_window_requested`；旧版本没有成功恢复状态日志，主窗口未打开的根因仍待新构建进程验收。
 - Desktop 支持 Gesture Template v2 多目标导出、详情、冲突复核和高风险采纳确认；原生使用保存面板，浏览器预览回退到下载。
 - Desktop 本地和在线 Gesture Template 共用单个详情弹窗：采纳确认在同一弹窗内以可返回的横向过渡页展示，并在该页直接提交配置与显示失败原因；确认期间不再挂载第二个全局确认弹窗，成功后关闭模板详情。动画支持 reduced-motion。
 
@@ -152,12 +152,14 @@ endpoint；macOS 在同一次 `osascript` 中设置并读取 `output volume`/`ou
 - Windows 轨迹不可见问题已完成无重启复现、截图和用户肉眼验收；当前开发实例可能锁定 `target/debug/godgesture.exe`，构建时可使用独立 `CARGO_TARGET_DIR`，不要强杀实例。
 - 睡眠/休眠恢复后的 Windows 覆盖层修复已通过 Rust 定向测试、Clippy 与格式检查；当前正在运行的安装版进程日志级别为 `off`，尚未在该进程中做恢复现场的无重启肉眼验收。
 - Windows 释放触发键后 hover 边/角时轨迹短暂闪现的问题已通过现有进程复现日志确认：`End` 已清空轨迹状态，但隐藏前未清空 layered-window 缓存，后续 `SetBoundaryGuide` 的局部提交会再次暴露旧标签/轨迹像素，并可能因 tile dirty 范围不同表现为标签半边异常。Windows 现在在 `hide` 前将 DIB 清空并完整提交透明帧；macOS `hide` 同步清空 retained pixmap，新增跨平台隐藏表面回归测试。维护者已完成 Windows layered-window 无重启复现和肉眼验收；macOS 原生运行时验收仍按 M4 清单 pending。
-- Windows 触发角/摩擦边右键重放的真实行为仍需在现有 Windows 进程上复现：`SendInput` 同步阻塞已定位并完成工作线程隔离，`SetCursorPos=false/error=0` 的目标已满足误警告已修正；顶部 `timer_expired` 提前回放的根因已定位并在代码层延期。通知区域新增原生输入优先适配，托盘菜单需在新构建进程中重复点击验收；其它屏幕边缘仍须结合新增的生命周期和 `mouse_input_slow` 日志验收。
+- Windows 触发角/摩擦边右键重放的真实行为仍需在现有 Windows 进程上复现：`SendInput` 同步阻塞已定位并完成工作线程隔离，`SetCursorPos=false/error=0` 的目标已满足误警告已修正；顶部 `timer_expired` 提前回放的根因已定位并在代码层延期。通知区域新增原生输入优先适配；2026-12-17 当前安装版日志显示托盘事件已进入窗口恢复入口，但没有恢复完成记录。工作区已将已有窗口和重建窗口恢复统一到主线程并补充最小化还原与焦点诊断，仍须在新构建进程上复测；其它屏幕边缘仍须结合新增的生命周期和 `mouse_input_slow` 日志验收。
 - 音量反馈的当前平台边界是：本机为 Windows，仅完成 Windows 自动化和代码验证；尚未对真实默认音频设备执行音量上调、下调、静音，以及普通手势、修饰手势、触发角、摩擦边四类入口的用户可见覆盖层现场验收。macOS native compile/runtime/parser/device acceptance pending；交叉构建曾因缺少 `cc` 在 `objc2-exception-helper` 阶段失败。该功能不得记为双平台已验收。
 - Windows 高完整性目标窗口是已验证的平台限制：普通 GodGesture 进程通常为 `Medium`，Windows Terminal 等管理员窗口为 `High`；低级鼠标钩子可能仍收到触发键按下/抬起并恢复原生点击，但收不到足以形成轨迹的移动链路，因此不会执行指定手势命令。Windows Desktop 现在统一在交互启动和开机自启时通过 UAC 运行在管理员完整性级别；不通过 `uiAccess` 绕过。`tracker_admission_decision` 中 `self_integrity=Medium target_integrity=High elevation_boundary=true` 是旧普通权限进程的诊断证据。该限制只适用于 Windows，macOS 不使用此完整性级别路径。
 - 部分应用窗口内的右键“无日志”仍需按链路区分：若连 `platform.windows/event=mouse_button_received` 都没有，问题位于低级钩子或日志采集边界，不是应用意图匹配；若有 `tracker_admission_decision` 但 `allowed=false`，则是应用黑名单/全屏策略。窗口外无轨迹但出现 `mouse_replay_requested` 属于待定点击的原生右键恢复，不代表执行了手势。2026-12-15 重启后的 Debug 复现确认鼠标 hook 安装成功、Explorer 准入 `allowed=true`，右键移动到达覆盖层并显示轨迹；此证据不能确定重启前进程的故障点，旧进程日志等级为 `off` 且进程已退出。
 
 ## 最近验证
+
+- 2026-12-17（托盘恢复再次失败，窗口恢复补丁待现场验收）：当前运行的安装版为 `v0.2.10`。17:53–18:00 的 Debug 日志显示托盘左键 down/up 均 `swallowed=false`，多次记录 `main_window_requested`，未记录显示/聚焦失败或成功，旧进程无法区分窗口对象状态与原生显示结果。工作区现将已有窗口和缺失窗口恢复统一调度到 Tauri 主线程，显示前解除最小化，记录 `Focused` 事件和 show/focus 调用结果；主窗口定向测试 `4 passed`、Clippy `-D warnings`、Rust fmt 和 `git diff --check` 通过。当前安装进程未重启，补丁的 Windows 实机行为仍 pending。
 
 - 2026-12-15（托盘与手势重启后恢复，旧进程根因未确认）：复核 GitHub `v0.2.10` Release、成功的 Windows/macOS 发布工作流和计划任务目标 `C:\Program Files\GodGesture\godgesture.exe`。启动同一计划任务后，Debug 日志显示 `WH_MOUSE_LL` 与 Raw Input 初始化成功；右键事件完成 `tracker_admission_decision allowed=true`、`path_threshold_crossed`、overlay Begin/visible 和 End，托盘左键事件完成 `main_window_requested`，用户确认此时托盘与手势均恢复。旧进程 Debug 未开启，且已按同一计划任务重启，无法判断故障发生在旧 hook 生命周期、窗口状态或事件分发；没有因此修改代码。为恢复用户原日志设置，将 `logging.json` 及当前进程日志级别恢复为 `off`，随后按隐藏的 `--autostart` 模式重新启动；该启动模式默认隐藏主窗口，需单击托盘重新显示。Windows 高完整性窗口限制了当前自动化助手对主窗口的 UI 操作。
 
